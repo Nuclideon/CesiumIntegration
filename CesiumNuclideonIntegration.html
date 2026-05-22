@@ -1,21 +1,23 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <!-- Use correct character set. -->
     <meta charset="utf-8" />
-    <!-- Tell IE to use the latest, best version. -->
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
-    <!-- Make the application on mobile take up the full browser screen and disable user scaling. -->
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no"
     />
     <title>Cesium/Nuclideon Integration</title>
-    <script src="Cesium/Cesium.js"></script>
-    <script async src="nuclideon/udsdkjs.js"></script>
-    <script async src="nuclideon/easyudsdkjs.js"></script>
+
+    <!-- CesiumJS 1.141 via the official CDN. The UMD bundle exposes a global
+         `Cesium` namespace, which is what Sandcastle also relies on. -->
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Cesium.js"></script>
+    <link
+      href="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Widgets/widgets.css"
+      rel="stylesheet"
+    />
+
     <style>
-      @import url(Cesium/Widgets/widgets.css);
       html,
       body,
       #cesiumContainer {
@@ -34,30 +36,61 @@
         background-color: rgba(0, 0, 0, 0.5);
         color: white;
         display: none;
+        z-index: 100;
+        border-radius: 4px;
+      }
+
+      #signInBtn {
+        display: block;
+        padding: 8px 16px;
+        font: 500 14px system-ui, sans-serif;
+        background: #0079c1;
+        color: white;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+
+      #signInBtn:hover {
+        background: #005e95;
+      }
+
+      #errorMessage {
+        display: block;
+        margin-top: 6px;
+        color: #ff8888;
+        max-width: 260px;
+        font: 400 12px system-ui, sans-serif;
       }
     </style>
   </head>
   <body>
     <div id="cesiumContainer"></div>
-    <div id="loadingOverlay">
-        <h1>Loading...</h1>
+    <div id="loginBox">
+      <button id="signInBtn" type="button">Sign in to udCloud</button>
+      <span id="errorMessage"></span>
     </div>
-    <div id="toolbar"></div>
+
     <script>
+      // udSDK readiness gate:
+      //   0 = wasm not loaded yet
+      //   1 = wasm loaded, awaiting OAuth
+      //   2 = signed in, models loading/loaded — safe to render
       var udSDKReady = 0;
 
       var lineEntityPartA = undefined; // 'Visible' Section
-      var lineEntityPartB = undefined; // 'Hidden' Section
+      var lineEntityPartB = undefined; // 'Hidden'  Section
       var lineEntityPartC = undefined; // 'Skipped' Section
 
+      // Cesium 1.141: `imageryProvider` constructor option is gone — use
+      // `baseLayer` with a real ImageryLayer instead.
       var viewer = new Cesium.Viewer("cesiumContainer", {
         scene3DOnly: true,
-        imageryProvider: new Cesium.UrlTemplateImageryProvider({
-          url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          credit: new Cesium.Credit(`© ${new Date().getFullYear()} OpenStreetMap contributors`, true),
-          maximumLevel: 18,
-          enablePickFeatures: false
-        }),
+        baseLayer: new Cesium.ImageryLayer(
+          new Cesium.OpenStreetMapImageryProvider({
+            url: "https://tile.openstreetmap.org/",
+          })
+        ),
         baseLayerPicker: false,
         geocoder: false,
       });
@@ -67,532 +100,561 @@
       var previousWidth = 16;
       var previousHeight = 16;
 
-            class VtxfPrimitive {
-                constructor() {
-                    var positions = new Float32Array([-1,-1,  1,-1,  1,1, -1,-1,  1,1,  -1,1]);
-                    var sts = new Float32Array([0,0,  1,0,  1,1,  0,0,  1,1,  0,1]);
+      class VtxfPrimitive {
+        constructor() {
+          var positions = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
+          var sts = new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]);
 
-                    var context = viewer.scene.context;
-                    colourTextureGL = new Cesium.Texture({
-                        context: context,
-                        pixelFormat: Cesium.PixelFormat.RGBA,
-                        width: previousWidth,
-                        height: previousHeight
-                    });
+          var context = viewer.scene.context;
+          colourTextureGL = new Cesium.Texture({
+            context: context,
+            pixelFormat: Cesium.PixelFormat.RGBA,
+            width: previousWidth,
+            height: previousHeight,
+          });
 
-                    udTextureDepth = new Cesium.Texture({
-                        context: context,
-                        pixelFormat: Cesium.PixelFormat.ALPHA,
-                        width: previousWidth,
-                        height: previousHeight
-                    });
+          udTextureDepth = new Cesium.Texture({
+            context: context,
+            pixelFormat: Cesium.PixelFormat.RGBA,
+            width: previousWidth,
+            height: previousHeight,
+          });
 
-                    var attributeLocations = {
-                        position: 0,
-                        textureCoordinates: 1,
-                    };
+          var attributeLocations = {
+            position: 0,
+            textureCoordinates: 1,
+          };
 
-                    var vtxfVertexShader = `
-                        attribute vec2 position;
-                        attribute vec2 st;
-                        attribute float batchId;
+          // GLSL 3.00 ES. Cesium's ShaderSource prepends `#version 300 es`
+          // automatically on WebGL2 and demodernizes to GLSL 1.00 for WebGL1
+          // fallback, so we write modern syntax here.
+          var vtxfVertexShader = `
+            in vec2 position;
+            in vec2 st;
+            in float batchId;
 
-                        varying vec2 v_st;
+            out vec2 v_st;
 
-                        void main()
-                        {
-                            v_st = st;
-                            gl_Position = vec4(position, 1.0, 1.0);
-                        }
-                    `;
+            void main()
+            {
+              v_st = st;
+              gl_Position = vec4(position, 1.0, 1.0);
+            }
+          `;
 
-                    var vtxfFragmentShader = `
-                        #extension GL_EXT_frag_depth : enable
-                        varying vec2 v_st;
+          var vtxfFragmentShader = `
+            in vec2 v_st;
 
-                        uniform sampler2D udImage;
-                        uniform sampler2D udDepth;
+            uniform sampler2D udImage;
+            uniform sampler2D udDepth;
 
-                          //RGBA to Float from https://github.com/ihmeuw/glsl-rgba-to-float/blob/master/index.glsl
-                          // Denormalize 8-bit color channels to integers in the range 0 to 255.
-                          ivec4 floatsToBytes(vec4 inputFloats, bool littleEndian) {
-                            ivec4 bytes = ivec4(inputFloats * 255.0);
-                            return (
-                              littleEndian
-                              ? bytes.abgr
-                              : bytes
-                            );
-                          }
+            // RGBA to Float (adapted from
+            // https://github.com/ihmeuw/glsl-rgba-to-float). The udSDK depth
+            // buffer is delivered as raw IEEE-754 little-endian float32 bytes,
+            // uploaded as an RGBA8 texture, then decoded back to float here.
+            // This avoids needing R32F support / float-renderable texture
+            // configuration on the Cesium side.
 
-                          // Break the four bytes down into an array of 32 bits.
-                          void bytesToBits(const in ivec4 bytes, out bool bits[32]) {
-                            for (int channelIndex = 0; channelIndex < 4; ++channelIndex) {
-                              float acc = float(bytes[channelIndex]);
-                              for (int indexInByte = 7; indexInByte >= 0; --indexInByte) {
-                                float powerOfTwo = exp2(float(indexInByte));
-                                bool bit = acc >= powerOfTwo;
-                                bits[channelIndex * 8 + (7 - indexInByte)] = bit;
-                                acc = mod(acc, powerOfTwo);
-                              }
-                            }
-                          }
-
-                          // Compute the exponent of the 32-bit float.
-                          float getExponent(bool bits[32]) {
-                            const int startIndex = 1;
-                            const int bitStringLength = 8;
-                            const int endBeforeIndex = startIndex + bitStringLength;
-                            float acc = 0.0;
-                            int pow2 = bitStringLength - 1;
-                            for (int bitIndex = startIndex; bitIndex < endBeforeIndex; ++bitIndex) {
-                              acc += float(bits[bitIndex]) * exp2(float(pow2--));
-                            }
-                            return acc;
-                          }
-
-                          // Compute the mantissa of the 32-bit float.
-                          float getMantissa(bool bits[32], bool subnormal) {
-                            const int startIndex = 9;
-                            const int bitStringLength = 23;
-                            const int endBeforeIndex = startIndex + bitStringLength;
-                            // Leading/implicit/hidden bit convention:
-                            // If the number is not subnormal (with exponent 0), we add a leading 1 digit.
-                            float acc = float(!subnormal) * exp2(float(bitStringLength));
-                            int pow2 = bitStringLength - 1;
-                            for (int bitIndex = startIndex; bitIndex < endBeforeIndex; ++bitIndex) {
-                              acc += float(bits[bitIndex]) * exp2(float(pow2--));
-                            }
-                            return acc;
-                          }
-
-                          // Parse the float from its 32 bits.
-                          float bitsToFloat(bool bits[32]) {
-                            float signBit = float(bits[0]) * -2.0 + 1.0;
-                            float exponent = getExponent(bits);
-                            bool subnormal = abs(exponent - 0.0) < 0.01;
-                            float mantissa = getMantissa(bits, subnormal);
-                            float exponentBias = 127.0;
-                            return signBit * mantissa * exp2(exponent - exponentBias - 23.0);
-                          }
-
-                          // Decode a 32-bit float from the RGBA color channels of a texel.
-                          float rgbaToFloat(vec4 texelRGBA, bool littleEndian) {
-                            ivec4 rgbaBytes = floatsToBytes(texelRGBA, littleEndian);
-                            bool bits[32];
-                            bytesToBits(rgbaBytes, bits);
-                            return bitsToFloat(bits);
-                          }
-
-                          void main()
-                          {
-                            gl_FragColor = texture2D(udImage, v_st).bgra;
-                            float distanceF = rgbaToFloat(texture2D(udDepth, v_st), true);
-
-                            if (distanceF == 1.0)
-                              discard;
-
-                            vec4 clipPosition = vec4(v_st * 2.0 - 1.0, distanceF, 1.0);
-                            vec4 eyePosition = czm_inverseProjection * clipPosition;
-                            eyePosition /= eyePosition.w;
-
-                            float distanceM = length((czm_inverseView * eyePosition).xyz - czm_viewerPositionWC);
-
-                            czm_writeLogDepth(distanceM);
-                          }
-                    `;
-
-
-                    function createVertexArray(context) {
-                        var geometry = new Cesium.Geometry({
-                            attributes: {
-                                position: new Cesium.GeometryAttribute({
-                                    componentDatatype: Cesium.ComponentDatatype.FLOAT,
-                                    componentsPerAttribute: 2,
-                                    values: positions
-                                }),
-                                textureCoordinates: new Cesium.GeometryAttribute({
-                                    componentDatatype: Cesium.ComponentDatatype.FLOAT,
-                                    componentsPerAttribute: 2,
-                                    values: sts
-                                })
-                            },
-                            primitiveType: Cesium.PrimitiveType.TRIANGLES
-                        });
-
-                        var vertexArray = Cesium.VertexArray.fromGeometry({
-                            context: context,
-                            geometry: geometry,
-                            attributeLocations: attributeLocations,
-                            bufferUsage: Cesium.BufferUsage.STATIC_DRAW
-                        });
-
-                        return vertexArray;
-                    };
-
-                    function createCommand(context) {
-                        var translucent = false;
-                        var closed = true;
-
-                        var rawRenderState = Cesium.Appearance.getDefaultRenderState(translucent, closed, undefined);
-                        var renderState = Cesium.RenderState.fromCache(rawRenderState);
-
-                        var vertexShaderSource = new Cesium.ShaderSource({
-                            sources: [vtxfVertexShader]
-                        });
-
-                        var fragmentShaderSource = new Cesium.ShaderSource({
-                            sources: [vtxfFragmentShader]
-                        });
-
-                        var uniformMap = {
-                            udImage: function() {
-                                if (Cesium.defined(colourTextureGL)) {
-                                    return colourTextureGL;
-                                } else {
-                                    return context.defaultTexture;
-                                }
-                            },
-                            udDepth: function() {
-                                if (Cesium.defined(udTextureDepth)) {
-                                    return udTextureDepth;
-                                } else {
-                                    return context.defaultTexture;
-                                }
-                            }
-                        };
-
-                        var shaderProgram = Cesium.ShaderProgram.fromCache({
-                            context: context,
-                            vertexShaderSource: vertexShaderSource,
-                            fragmentShaderSource: fragmentShaderSource,
-                            attributeLocations: attributeLocations
-                        });
-
-                        return new Cesium.DrawCommand({
-                            vertexArray: createVertexArray(context),
-                            primitiveType: Cesium.PrimitiveType.TRIANGLES,
-                            renderState: renderState,
-                            shaderProgram: shaderProgram,
-                            uniformMap: uniformMap,
-                            owner: this,
-                            pass: Cesium.Pass.OPAQUE
-                        });
-                    }
-
-                    this.show = true;
-                    this._command = undefined;
-                    this._createCommand = createCommand;
-                }
-
-                update(frameState) {
-                    if (!this.show) {
-                        return;
-                    }
-
-                    if (udSDKReady == 2)
-                    {
-                      var thisWidth = viewer.canvas.width;
-                      var thisHeight = viewer.canvas.height;
-
-                      if (thisWidth != this.prevWidth || thisHeight != this.prevHeight)
-                      {
-                        this.prevWidth = thisWidth;
-                        this.prevHeight = thisHeight;
-
-                        udSDKJS_ResizeScene(thisWidth, thisHeight, 0, 0);
-
-                        var context = viewer.scene.context;
-                        colourTextureGL.destroy();
-                        colourTextureGL = new Cesium.Texture({
-                            context: context,
-                            pixelFormat: Cesium.PixelFormat.RGBA,
-                            width: thisWidth,
-                            height: thisHeight
-                        });
-                        udTextureDepth.destroy();
-                        udTextureDepth = new Cesium.Texture({
-                            context: context,
-                            pixelFormat: Cesium.PixelFormat.RGBA,
-                            width: thisWidth,
-                            height: thisHeight
-                        });
-                      }
-
-                      var v = frameState.camera.viewMatrix;
-                      udSDKJS_SetMatrix("view", v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15]);
-
-                      var v = frameState.camera.frustum.projectionMatrix;
-                      udSDKJS_SetMatrix("projection", v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15]);
-
-                      udSDKJS_RenderQueue();
-
-                      var ptr = udSDKJS_GetColourBuffer();
-                      var data = new Uint8Array(HEAPU8.subarray(ptr, ptr+(thisWidth*thisHeight*4)));
-
-                      colourTextureGL.copyFrom({
-                          width: thisWidth,
-                          height: thisHeight,
-                          arrayBufferView : data
-                      });
-
-                      var ptr = udSDKJS_GetDepthBuffer();
-                      var dataHeap = new Uint8Array(HEAPU8.subarray(ptr, ptr+(thisWidth*thisHeight*4)));
-
-                      udTextureDepth.copyFrom({
-                          width: thisWidth,
-                          height: thisHeight,
-                          arrayBufferView : dataHeap
-                      });
-
-                        if (!Cesium.defined(this._command)) {
-                            this._command = this._createCommand(frameState.context);
-                        }
-
-                        if (Cesium.defined(this._command)) {
-                            frameState.commandList.push(this._command);
-                        }
-                    }
-                }
-
-                isDestroyed() {
-                    return false;
-                }
-
-                destroy() {
-                    if (Cesium.defined(this._command)) {
-                        this._command.shaderProgram = this._command.shaderProgram && this._command.shaderProgram.destroy();
-                    }
-                    return destroyObject(this);
-                };
+            ivec4 floatsToBytes(vec4 inputFloats, bool littleEndian) {
+              ivec4 bytes = ivec4(inputFloats * 255.0);
+              return (littleEndian ? bytes.abgr : bytes);
             }
 
-            var myBox = viewer.scene.primitives.add(new VtxfPrimitive());
-
-            // Examples
-            //  Brisbane:
-            //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([153.0262193, -27.4674781, 40, 153.0289364, -27.4776821, 20]), 0.3); // Hits the first building
-            //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([153.0262193, -27.4674781, 40, 153.0289364, -27.4776821, 20]), 0.01, 130); // Between buildings in the next street
-            //  Melbourne:
-            //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([144.9325991, -37.8194791, 40, 144.9319378, -37.8193458, 40]), 0.01); // Beam is too narrow and passes through the model
-            //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([144.9325991, -37.8194791, 40, 144.9319378, -37.8193458, 40]), 0.1); // Beam hits the structure as expected
-            function DrawLineTest(positions, rayWidth, beginZone = 0) {
-              if (lineEntityPartA !== undefined) {
-                viewer.entities.remove(lineEntityPartA);
-                lineEntityPartA = undefined;
-              }
-
-              if (lineEntityPartB !== undefined) {
-                viewer.entities.remove(lineEntityPartB);
-                lineEntityPartB = undefined;
-              }
-
-              if (lineEntityPartC !== undefined) {
-                viewer.entities.remove(lineEntityPartC);
-                lineEntityPartC = undefined;
-              }
-
-              var bufferedStart = Cesium.Cartesian3.clone(positions[0], new Cesium.Cartesian3());
-
-              if (beginZone > 0) {
-                var delta = Cesium.Cartesian3.subtract(positions[1], positions[0], new Cesium.Cartesian3());
-                var direction = Cesium.Cartesian3.normalize(delta, new Cesium.Cartesian3());
-                var length = Cesium.Cartesian3.magnitude(delta, new Cesium.Cartesian3());
-
-                if (length > beginZone) {
-                  bufferedStart = Cesium.Cartesian3.add(Cesium.Cartesian3.multiplyByScalar(direction, beginZone, new Cesium.Cartesian3()), positions[0], new Cesium.Cartesian3());
-                  
-                  // Display a yellow line to indicate how much was 'skipped' from the start
-                  lineEntityPartC = viewer.entities.add({
-                    polyline: {
-                      positions: [ positions[0], bufferedStart ],
-                      width: 10,
-                      material: new Cesium.PolylineGlowMaterialProperty({
-                        glowPower: 0.2,
-                        color: Cesium.Color.YELLOW,
-                      }),
-                    },
-                  });
-                }
-              }
-
-              let distance = udSDKJS_IsPointVisible(bufferedStart, positions[1], rayWidth);
-              
-              //The following console log helps to debug to see how far between bufferedStart and positions[1] a point was found
-              //console.log("IsVisible:", distance);
-
-              if (distance >= 0.0) { // Was the function successful
-                if (distance == 1.0) { // No point was found, the ray reached the goal
-                  lineEntityPartA = viewer.entities.add({
-                    polyline: {
-                      positions: [bufferedStart, positions[1]],
-                      width: 10,
-                      material: new Cesium.PolylineGlowMaterialProperty({
-                        glowPower: 0.2,
-                        color: Cesium.Color.CORNFLOWERBLUE,
-                      }),
-                    },
-                  });
-                } else if (distance == 0.0) { // A point was found immediately, the ray didn't leave the start
-                  lineEntityPartB = viewer.entities.add({
-                    polyline: {
-                      positions: [bufferedStart, positions[1]],
-                      width: 10,
-                      material: new Cesium.PolylineGlowMaterialProperty({
-                        glowPower: 0.2,
-                        color: Cesium.Color.CRIMSON,
-                      }),
-                    },
-                  });
-                } else { // The ray reached a point in the middle somewhere
-                  midPoint = Cesium.Cartesian3.lerp(bufferedStart, positions[1], distance, new Cesium.Cartesian3()); // This calculates that point
-
-                  // Draw the blue part from the start (with the buffer: using bufferedStart) until the line meets the obstructions
-                  lineEntityPartA = viewer.entities.add({
-                    polyline: {
-                      positions: [bufferedStart, midPoint],
-                      width: 10,
-                      material: new Cesium.PolylineGlowMaterialProperty({
-                        glowPower: 0.2,
-                        color: Cesium.Color.CORNFLOWERBLUE,
-                      }),
-                    },
-                  });
-
-                  // Draw the red from from the obstruction to the goal
-                  lineEntityPartB = viewer.entities.add({
-                    polyline: {
-                      positions: [midPoint, positions[1]],
-                      width: 10,
-                      material: new Cesium.PolylineGlowMaterialProperty({
-                        glowPower: 0.2,
-                        color: Cesium.Color.CRIMSON,
-                      }),
-                    },
-                  });
+            void bytesToBits(const in ivec4 bytes, out bool bits[32]) {
+              for (int channelIndex = 0; channelIndex < 4; ++channelIndex) {
+                float acc = float(bytes[channelIndex]);
+                for (int indexInByte = 7; indexInByte >= 0; --indexInByte) {
+                  float powerOfTwo = exp2(float(indexInByte));
+                  bool bit = acc >= powerOfTwo;
+                  bits[channelIndex * 8 + (7 - indexInByte)] = bit;
+                  acc = mod(acc, powerOfTwo);
                 }
               }
             }
 
+            float getExponent(bool bits[32]) {
+              const int startIndex = 1;
+              const int bitStringLength = 8;
+              const int endBeforeIndex = startIndex + bitStringLength;
+              float acc = 0.0;
+              int pow2 = bitStringLength - 1;
+              for (int bitIndex = startIndex; bitIndex < endBeforeIndex; ++bitIndex) {
+                acc += float(bits[bitIndex]) * exp2(float(pow2--));
+              }
+              return acc;
+            }
+
+            float getMantissa(bool bits[32], bool subnormal) {
+              const int startIndex = 9;
+              const int bitStringLength = 23;
+              const int endBeforeIndex = startIndex + bitStringLength;
+              float acc = float(!subnormal) * exp2(float(bitStringLength));
+              int pow2 = bitStringLength - 1;
+              for (int bitIndex = startIndex; bitIndex < endBeforeIndex; ++bitIndex) {
+                acc += float(bits[bitIndex]) * exp2(float(pow2--));
+              }
+              return acc;
+            }
+
+            float bitsToFloat(bool bits[32]) {
+              float signBit = float(bits[0]) * -2.0 + 1.0;
+              float exponent = getExponent(bits);
+              bool subnormal = abs(exponent - 0.0) < 0.01;
+              float mantissa = getMantissa(bits, subnormal);
+              float exponentBias = 127.0;
+              return signBit * mantissa * exp2(exponent - exponentBias - 23.0);
+            }
+
+            float rgbaToFloat(vec4 texelRGBA, bool littleEndian) {
+              ivec4 rgbaBytes = floatsToBytes(texelRGBA, littleEndian);
+              bool bits[32];
+              bytesToBits(rgbaBytes, bits);
+              return bitsToFloat(bits);
+            }
+
+            void main()
+            {
+              // udSDK colour buffer is BGRA; swizzle into RGBA.
+              out_FragColor = texture(udImage, v_st).bgra;
+
+              float distanceF = rgbaToFloat(texture(udDepth, v_st), true);
+
+              if (distanceF == 1.0)
+                discard;
+
+              vec4 clipPosition = vec4(v_st * 2.0 - 1.0, distanceF, 1.0);
+              vec4 eyePosition = czm_inverseProjection * clipPosition;
+              eyePosition /= eyePosition.w;
+
+              float distanceM = length((czm_inverseView * eyePosition).xyz - czm_viewerPositionWC);
+
+              czm_writeLogDepth(distanceM);
+            }
+          `;
+
+          function createVertexArray(context) {
+            var geometry = new Cesium.Geometry({
+              attributes: {
+                position: new Cesium.GeometryAttribute({
+                  componentDatatype: Cesium.ComponentDatatype.FLOAT,
+                  componentsPerAttribute: 2,
+                  values: positions,
+                }),
+                textureCoordinates: new Cesium.GeometryAttribute({
+                  componentDatatype: Cesium.ComponentDatatype.FLOAT,
+                  componentsPerAttribute: 2,
+                  values: sts,
+                }),
+              },
+              primitiveType: Cesium.PrimitiveType.TRIANGLES,
+            });
+
+            var vertexArray = Cesium.VertexArray.fromGeometry({
+              context: context,
+              geometry: geometry,
+              attributeLocations: attributeLocations,
+              bufferUsage: Cesium.BufferUsage.STATIC_DRAW,
+            });
+
+            return vertexArray;
+          }
+
+          function createCommand(context) {
+            var translucent = false;
+            var closed = true;
+
+            var rawRenderState = Cesium.Appearance.getDefaultRenderState(translucent, closed, undefined);
+            var renderState = Cesium.RenderState.fromCache(rawRenderState);
+
+            var vertexShaderSource = new Cesium.ShaderSource({
+              sources: [vtxfVertexShader],
+            });
+
+            var fragmentShaderSource = new Cesium.ShaderSource({
+              sources: [vtxfFragmentShader],
+              defines: ["LOG_DEPTH"],
+            });
+
+            var uniformMap = {
+              udImage: function () {
+                if (Cesium.defined(colourTextureGL)) {
+                  return colourTextureGL;
+                } else {
+                  return context.defaultTexture;
+                }
+              },
+              udDepth: function () {
+                if (Cesium.defined(udTextureDepth)) {
+                  return udTextureDepth;
+                } else {
+                  return context.defaultTexture;
+                }
+              },
+            };
+
+            var shaderProgram = Cesium.ShaderProgram.fromCache({
+              context: context,
+              vertexShaderSource: vertexShaderSource,
+              fragmentShaderSource: fragmentShaderSource,
+              attributeLocations: attributeLocations,
+            });
+
+            return new Cesium.DrawCommand({
+              vertexArray: createVertexArray(context),
+              primitiveType: Cesium.PrimitiveType.TRIANGLES,
+              renderState: renderState,
+              shaderProgram: shaderProgram,
+              uniformMap: uniformMap,
+              owner: this,
+              pass: Cesium.Pass.OPAQUE,
+            });
+          }
+
+          this.show = true;
+          this._command = undefined;
+          this._createCommand = createCommand;
+        }
+
+        update(frameState) {
+          if (!this.show) {
+            return;
+          }
+
+          if (udSDKReady != 2) {
+            return;
+          }
+
+          // udSDK is an Emscripten wasm module with Asyncify; some calls
+          // (notably the worker-coordination paths inside RenderQueue) yield
+          // by `throw "unwind"`. The Emscripten runtime normally catches that
+          // at the wasm boundary, but if it escapes here Cesium's render loop
+          // catches it as a fatal renderError and stops rendering forever.
+          // Swallow the unwind, drop the frame, and try again next tick — the
+          // last good colour/depth buffer stays bound on the textures.
+          try {
+            this._renderUd(frameState);
+          } catch (e) {
+            if (e !== "unwind") {
+              throw e;
+            }
+          }
+        }
+
+        _renderUd(frameState) {
+          {
+            var thisWidth = viewer.canvas.width;
+            var thisHeight = viewer.canvas.height;
+
+            if (thisWidth != this.prevWidth || thisHeight != this.prevHeight) {
+              this.prevWidth = thisWidth;
+              this.prevHeight = thisHeight;
+
+              udSDKJS_ResizeScene(thisWidth, thisHeight, 0, 0);
+
+              var context = viewer.scene.context;
+              colourTextureGL.destroy();
+              colourTextureGL = new Cesium.Texture({
+                context: context,
+                pixelFormat: Cesium.PixelFormat.RGBA,
+                width: thisWidth,
+                height: thisHeight,
+              });
+              udTextureDepth.destroy();
+              udTextureDepth = new Cesium.Texture({
+                context: context,
+                pixelFormat: Cesium.PixelFormat.RGBA,
+                width: thisWidth,
+                height: thisHeight,
+              });
+            }
+
+            var v = frameState.camera.viewMatrix;
+            udSDKJS_SetMatrix("view", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
+
+            var p = frameState.camera.frustum.projectionMatrix;
+            udSDKJS_SetMatrix("projection", p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]);
+
+            udSDKJS_RenderQueue();
+
+            // Cesium 1.141: Texture.copyFrom wraps the raw buffer in `source`.
+            var colPtr = udSDKJS_GetColourBuffer();
+            var colData = new Uint8Array(HEAPU8.subarray(colPtr, colPtr + thisWidth * thisHeight * 4));
+
+            colourTextureGL.copyFrom({
+              source: {
+                width: thisWidth,
+                height: thisHeight,
+                arrayBufferView: colData,
+              },
+            });
+
+            var depthPtr = udSDKJS_GetDepthBuffer();
+            var depthData = new Uint8Array(HEAPU8.subarray(depthPtr, depthPtr + thisWidth * thisHeight * 4));
+
+            udTextureDepth.copyFrom({
+              source: {
+                width: thisWidth,
+                height: thisHeight,
+                arrayBufferView: depthData,
+              },
+            });
+
+            if (!Cesium.defined(this._command)) {
+              this._command = this._createCommand(frameState.context);
+            }
+
+            if (Cesium.defined(this._command)) {
+              frameState.commandList.push(this._command);
+            }
+          }
+        }
+
+        isDestroyed() {
+          return false;
+        }
+
+        destroy() {
+          if (Cesium.defined(this._command)) {
+            this._command.shaderProgram = this._command.shaderProgram && this._command.shaderProgram.destroy();
+          }
+          return Cesium.destroyObject(this);
+        }
+      }
+
+      var myBox = viewer.scene.primitives.add(new VtxfPrimitive());
+
+      // Examples
+      //  Brisbane:
+      //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([153.0262193, -27.4674781, 40, 153.0289364, -27.4776821, 20]), 0.3); // Hits the first building
+      //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([153.0262193, -27.4674781, 40, 153.0289364, -27.4776821, 20]), 0.01, 130); // Between buildings in the next street
+      //  Melbourne:
+      //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([144.9325991, -37.8194791, 40, 144.9319378, -37.8193458, 40]), 0.01); // Beam is too narrow and passes through the model
+      //    DrawLineTest(Cesium.Cartesian3.fromDegreesArrayHeights([144.9325991, -37.8194791, 40, 144.9319378, -37.8193458, 40]), 0.1); // Beam hits the structure as expected
+      function DrawLineTest(positions, rayWidth, beginZone = 0) {
+        if (lineEntityPartA !== undefined) {
+          viewer.entities.remove(lineEntityPartA);
+          lineEntityPartA = undefined;
+        }
+
+        if (lineEntityPartB !== undefined) {
+          viewer.entities.remove(lineEntityPartB);
+          lineEntityPartB = undefined;
+        }
+
+        if (lineEntityPartC !== undefined) {
+          viewer.entities.remove(lineEntityPartC);
+          lineEntityPartC = undefined;
+        }
+
+        var bufferedStart = Cesium.Cartesian3.clone(positions[0], new Cesium.Cartesian3());
+
+        if (beginZone > 0) {
+          var delta = Cesium.Cartesian3.subtract(positions[1], positions[0], new Cesium.Cartesian3());
+          var direction = Cesium.Cartesian3.normalize(delta, new Cesium.Cartesian3());
+          var length = Cesium.Cartesian3.magnitude(delta, new Cesium.Cartesian3());
+
+          if (length > beginZone) {
+            bufferedStart = Cesium.Cartesian3.add(
+              Cesium.Cartesian3.multiplyByScalar(direction, beginZone, new Cesium.Cartesian3()),
+              positions[0],
+              new Cesium.Cartesian3()
+            );
+
+            lineEntityPartC = viewer.entities.add({
+              polyline: {
+                positions: [positions[0], bufferedStart],
+                width: 10,
+                material: new Cesium.PolylineGlowMaterialProperty({
+                  glowPower: 0.2,
+                  color: Cesium.Color.YELLOW,
+                }),
+              },
+            });
+          }
+        }
+
+        let distance = udSDKJS_IsPointVisible(bufferedStart, positions[1], rayWidth);
+
+        if (distance >= 0.0) {
+          if (distance == 1.0) {
+            lineEntityPartA = viewer.entities.add({
+              polyline: {
+                positions: [bufferedStart, positions[1]],
+                width: 10,
+                material: new Cesium.PolylineGlowMaterialProperty({
+                  glowPower: 0.2,
+                  color: Cesium.Color.CORNFLOWERBLUE,
+                }),
+              },
+            });
+          } else if (distance == 0.0) {
+            lineEntityPartB = viewer.entities.add({
+              polyline: {
+                positions: [bufferedStart, positions[1]],
+                width: 10,
+                material: new Cesium.PolylineGlowMaterialProperty({
+                  glowPower: 0.2,
+                  color: Cesium.Color.CRIMSON,
+                }),
+              },
+            });
+          } else {
+            var midPoint = Cesium.Cartesian3.lerp(bufferedStart, positions[1], distance, new Cesium.Cartesian3());
+
+            lineEntityPartA = viewer.entities.add({
+              polyline: {
+                positions: [bufferedStart, midPoint],
+                width: 10,
+                material: new Cesium.PolylineGlowMaterialProperty({
+                  glowPower: 0.2,
+                  color: Cesium.Color.CORNFLOWERBLUE,
+                }),
+              },
+            });
+
+            lineEntityPartB = viewer.entities.add({
+              polyline: {
+                positions: [midPoint, positions[1]],
+                width: 10,
+                material: new Cesium.PolylineGlowMaterialProperty({
+                  glowPower: 0.2,
+                  color: Cesium.Color.CRIMSON,
+                }),
+              },
+            });
+          }
+        }
+      }
     </script>
 
     <script>
       function loadModels() {
-        var model = findGetParameter("model");
+        // Override the default model via ?model=<url> on the page URL.
+        var modelUrl =
+          findGetParameter("model") ||
+          "https://nucl-demo.s3.amazonaws.com/Japan/JapanALS_Split/1_0_0.uds";
 
-        if (typeof model === 'string')
-        {
-          udSDKJS_LoadModel(model).then(
-            function(modelid) {
-              modeldetails = udSDKJS_GetHeaderData(modelid);
+        udSDKJS_LoadModel(modelUrl).then(
+          function (modelid) {
+            var modeldetails = udSDKJS_GetHeaderData(modelid);
 
-              var position = Cesium.Cartesian3.fromDegrees(modeldetails.latLong[1], modeldetails.latLong[0], 0.0);
-              viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(position, modeldetails.scaledRange));
+            var position = Cesium.Cartesian3.fromDegrees(
+              modeldetails.latLong[1],
+              modeldetails.latLong[0],
+              0.0
+            );
+            viewer.camera.flyToBoundingSphere(
+              new Cesium.BoundingSphere(position, modeldetails.scaledRange)
+            );
 
-              udSDKJS_RenderQueueAddModel(modelid, 0.0, 4978);
-            },
-            function(error) { OnError("Loading Model", code) }
-          );
-        }
-        else
-        {
-          udSDKJS_LoadModel("https://models.nuclideon.com/Aerometrex_Brisbane_75mm.uds").then(
-            function(modelid) {
-              udSDKJS_RenderQueueAddModel(modelid, 112.0, 4978);
-            },
-            function(error) { OnError("Loading Brisbane", code) }
-          );
-
-          udSDKJS_LoadModel("https://models.nuclideon.com/GoldCoast_20mm.uds").then(
-            function(modelid) {
-              udSDKJS_RenderQueueAddModel(modelid, 140.0, 4978);
-            },
-            function(error) { OnError("Loading GoldCoast", code) }
-          );
-
-          udSDKJS_LoadModel("https://models.nuclideon.com/Melbourne_75mm.uds").then(
-            function(modelid) {
-              udSDKJS_RenderQueueAddModel(modelid, 150.0, 4978);
-            },
-            function(error) { OnError("Loading Melbourne", code) }
-          );
-
-          udSDKJS_LoadModel("https://models.nuclideon.com/Vancouver.uds").then(
-            function(modelid) {
-              slot = udSDKJS_RenderQueueAddModel(modelid, 227.0, 4978);
-              if (slot >= 0)
-                udSDKJS_RenderQueueItem_SetClassification(slot);
-            },
-            function(error) { OnError(code) }
-          );
-
-          var position = Cesium.Cartesian3.fromDegrees(153.0, -27.0, 0.5);
-          viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(position, 100000));
-        }
+            udSDKJS_RenderQueueAddModel(modelid, 2.5, 4978);
+          },
+          function (code) {
+            OnError("Loading Model", code);
+          }
+        );
 
         udSDKReady = 2;
       }
 
       function OnError(task, code) {
-        alert(task + " had error: " + udSDKJS_GetErrorString(code) + " (" + code + ")");
+        console.error(task + " had error: " + udSDKJS_GetErrorString(code) + " (" + code + ")");
       }
 
+      function udSDKShowError(code) {
+        document.getElementById("loginBox").style.display = "block";
+        document.getElementById("errorMessage").innerText =
+          "udSDK: " + udSDKJS_GetErrorString(code) + " (code " + code + ")";
+      }
+
+      // Called from Module.postRun once the wasm module is ready.
       function udSDKPluginInit() {
         udSDKJS_RegisterShared();
         udSDKReady = 1;
 
-        udSDKJS_CreateFrom_udCloud("CesiumJS Sample").then(
-          function () {
-            loadModels();
-          },
-          function (code) { OnError("Get Session", code); }
-        );
-      };
+        // Show sign-in button. The popup must be opened from inside the click
+        // handler so the browser treats it as a user gesture.
+        document.getElementById("loginBox").style.display = "block";
+        document.getElementById("signInBtn").addEventListener("click", function () {
+          var authWindow = window.open("about:blank", "udCloudAuth", "width=600,height=700");
+
+          udSDKJS_ConnectStart("CesiumJS Sample").then(
+            function (approveUrl) {
+              if (authWindow) {
+                authWindow.location.href = approveUrl;
+              } else {
+                window.location.href = approveUrl;
+                return;
+              }
+
+              udSDKJS_ConnectComplete().then(
+                function () {
+                  document.getElementById("loginBox").style.display = "none";
+                  loadModels();
+                },
+                function (code) {
+                  udSDKShowError(code);
+                }
+              );
+            },
+            function (code) {
+              udSDKShowError(code);
+            }
+          );
+        });
+      }
 
       function findGetParameter(parameterName) {
-          var result = null;
-          var tmp = [];
-          location.search
-              .substr(1)
-              .split("&")
-              .forEach(function (item) {
-                tmp = item.split("=");
-                if (tmp[0] === parameterName) result = decodeURIComponent(tmp[1]);
-              });
-          return result;
+        var result = null;
+        var tmp = [];
+        location.search
+          .substr(1)
+          .split("&")
+          .forEach(function (item) {
+            tmp = item.split("=");
+            if (tmp[0] === parameterName) result = decodeURIComponent(tmp[1]);
+          });
+        return result;
       }
 
       var Module = {
         noExitRuntime: true,
         preRun: [],
         postRun: udSDKPluginInit,
-        setStatus: function(text) {
-          if (!Module.setStatus.last)
-            Module.setStatus.last = { time: Date.now(), text: '' };
-
-          if (text === Module.setStatus.last.text)
-            return;
-
+        setStatus: function (text) {
+          if (!Module.setStatus.last) Module.setStatus.last = { time: Date.now(), text: "" };
+          if (text === Module.setStatus.last.text) return;
           var m = text.match(/([^(]+)\((\d+(\.\d+)?)\/(\d+)\)/);
           var now = Date.now();
-          if (m && now - Module.setStatus.last.time < 30)
-            return; // if this is a progress update, skip it if too soon
-
+          if (m && now - Module.setStatus.last.time < 30) return;
           Module.setStatus.last.time = now;
           Module.setStatus.last.text = text;
-          if (m) {
-            text = m[1];
-          }
-
+          if (m) text = m[1];
           console.log(text);
         },
         totalDependencies: 0,
-        monitorRunDependencies: function(left) {
+        monitorRunDependencies: function (left) {
           this.totalDependencies = Math.max(this.totalDependencies, left);
-          Module.setStatus(left ? 'Preparing... (' + (this.totalDependencies-left) + '/' + this.totalDependencies + ')' : 'All downloads complete.');
-        }
+          Module.setStatus(
+            left
+              ? "Preparing... (" + (this.totalDependencies - left) + "/" + this.totalDependencies + ")"
+              : "All downloads complete."
+          );
+        },
       };
 
-      Module.setStatus('Downloading...');
+      Module.setStatus("Downloading...");
+
+      // Inject the wasm + easy wrapper scripts. Done dynamically (and in this
+      // order) so easyudSDKjs.js — which uses Module.cwrap — sees the
+      // Emscripten runtime ready by the time `udSDKJS_RegisterShared` runs.
+      var udSDKjs = document.createElement("script");
+      udSDKjs.src = "./nuclideon/udSDKjs.js";
+      document.body.appendChild(udSDKjs);
+
+      var easyudSDKjs = document.createElement("script");
+      easyudSDKjs.src = "./nuclideon/easyudSDKjs.js";
+      document.body.appendChild(easyudSDKjs);
     </script>
   </body>
 </html>
