@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <title>udSDKCesium demo</title>
+
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Cesium.js"></script>
+    <link
+      href="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Widgets/widgets.css"
+      rel="stylesheet"
+    />
+
+    <!-- Will be served from the same CDN as udsdk-arcgis.js once published.
+         For now we load the local copy. -->
+    <script src="./udsdk-cesium.js"></script>
+
+    <style>
+      html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <div id="cesiumContainer"></div>
+
+    <script>
+      var viewer = new Cesium.Viewer("cesiumContainer", {
+        scene3DOnly: true,
+        baseLayer: new Cesium.ImageryLayer(
+          new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" })
+        ),
+        baseLayerPicker: false,
+        geocoder: false,
+      });
+
+      var udsdk = udSDKCesium.attach(viewer, {
+        clientName: "udSDKCesium demo",
+        models: ["https://nucl-demo.s3.amazonaws.com/Japan/JapanALS_Split/1_0_0.uds"],
+      });
+
+      udsdk.addEventListener("signed-in", function (e) {
+        console.log("Signed in via", e.detail.method);
+      });
+      udsdk.addEventListener("model-loaded", function (e) {
+        console.log("Loaded", e.detail.url, "as slot", e.detail.slot);
+      });
+      udsdk.addEventListener("model-error", function (e) {
+        console.error("Model failed:", e.detail.url, e.detail.error);
+      });
+    </script>
+  </body>
+</html>
