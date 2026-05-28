@@ -1,11 +1,12 @@
 /*!
- * udsdk-cesium — drop-in loader that bridges Nuclideon udSDK into a
- * CesiumJS Viewer.
+ * udsdk-cesium v1.0.0 — drop-in loader that bridges Nuclideon udSDK into a
+ * CesiumJS Viewer. Pinned to udSDK 2.6.1; bump SDK_VERSION below and cut
+ * a new wrapper release to upgrade.
  *
  * Usage:
  *   <script src="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Cesium.js"></script>
  *   <link href="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
- *   <script src="https://nucl-demo.s3.amazonaws.com/udsdk-cesium/1.0.0/udsdk-cesium.js"></script>
+ *   <script src="https://nuclideon.com/cdn/integrations/cesium/1.0.0/udsdk-cesium.js"></script>
  *   <div id="cesiumContainer" style="width:100%;height:100vh"></div>
  *   <script>
  *     var viewer = new Cesium.Viewer("cesiumContainer", { ... });
@@ -24,8 +25,9 @@
  *       Cross-Origin-Opener-Policy: same-origin
  *       Cross-Origin-Embedder-Policy: require-corp    (or credentialless)
  *     Verify at runtime: window.crossOriginIsolated === true
- *   - Host this file with siblings `udSDKjs.js`, `udSDKjs.wasm`,
- *     `easyudSDKjs.js` (or pass opts.baseUrl to override).
+ *   - The wrapper fetches `udSDKjs.js`, `udSDKjs.wasm`, and `easyudSDKjs.js`
+ *     from the SDK CDN base hardcoded at build time (see SDK_BASE below).
+ *     Pass `opts.baseUrl` at runtime to point at a different SDK build.
  *   - CDN must send Access-Control-Allow-Origin: * and Content-Type:
  *     application/wasm on the .wasm file. If the host page uses
  *     COEP: require-corp, the CDN must ALSO send
@@ -46,10 +48,12 @@
   if (typeof window === "undefined") return;
   if (window.udSDKCesium) return; // idempotent
 
-  // Capture our own script URL synchronously so we can resolve siblings
-  // from the CDN rather than the consuming page's origin.
-  var SELF_URL = (document.currentScript && document.currentScript.src) || null;
-  var DEFAULT_BASE = SELF_URL ? new URL("./", SELF_URL).href : null;
+  // udSDK CDN base, pinned at build time. The wrapper release is decoupled
+  // from the SDK release — to upgrade to a newer SDK, bump SDK_VERSION here
+  // and publish a new wrapper version. Override at runtime via opts.baseUrl
+  // (e.g. for staging or self-hosted mirrors).
+  var SDK_VERSION = "2.6.1";
+  var SDK_BASE = "https://nuclideon.com/cdn/udsdk/" + SDK_VERSION + "/js/";
 
   // ---- small helpers -----------------------------------------------------
 
@@ -85,13 +89,7 @@
   }
 
   function resolveBase(opts) {
-    var base = (opts && opts.baseUrl) || DEFAULT_BASE;
-    if (!base) {
-      throw new Error(
-        "udsdk-cesium: unable to determine CDN base URL. " +
-        "Load this script via a <script src=\"...\"> tag or pass opts.baseUrl."
-      );
-    }
+    var base = (opts && opts.baseUrl) || SDK_BASE;
     return base.slice(-1) === "/" ? base : base + "/";
   }
 
@@ -703,6 +701,7 @@
 
   window.udSDKCesium = {
     version: "1.0.0",
+    sdkVersion: SDK_VERSION,
     attach: attach,
     // exposed for power users / testing
     _bootUdSDK: bootUdSDK,

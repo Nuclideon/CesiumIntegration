@@ -18,7 +18,7 @@ Cesium Versions:       1.100+ (UMD build); tested against 1.141
 ```html
 <script src="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Cesium.js"></script>
 <link href="https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
-<script src="https://nucl-demo.s3.amazonaws.com/udsdk-cesium/1.0.0/udsdk-cesium.js"></script>
+<script src="https://nuclideon.com/cdn/integrations/cesium/1.0.0/udsdk-cesium.js"></script>
 
 <div id="cesiumContainer" style="width:100%;height:100vh"></div>
 <script>
